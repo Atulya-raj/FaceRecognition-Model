@@ -1,0 +1,19 @@
+# CMake build outputs
+/build/
+/[Bb]uild/
+/out/
+/bin/
+
+# Dependency directories
+/vcpkg_installed/
+
+# SQLite databases
+*.db
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.vs/
+*.user
+*.suo
