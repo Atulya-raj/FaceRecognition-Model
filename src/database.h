@@ -10,6 +10,7 @@ struct ImageRecord
     // New fields added
     std::string bounding_box;
     double probability = 0.0;
+    std::vector<float> embeddings; // Face embedding vector (stored as BLOB)
 };
 
 class Database
@@ -21,6 +22,7 @@ public:
     bool open();
     bool createTable();
     bool insertImage(const ImageRecord &record);
+    bool insertImageWithEmbedding(const ImageRecord &record);
     void close();
 
 private:

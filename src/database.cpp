@@ -100,3 +100,57 @@ bool Database::insertImage(const ImageRecord &record)
     sqlite3_finalize(stmt);
     return true;
 }
+
+// Inserts an image record WITH embedding data as a BLOB
+bool Database::insertImageWithEmbedding(const ImageRecord &record)
+{
+    sqlite3_stmt *stmt;
+    std::string sql = "INSERT OR REPLACE INTO images (id, path, embeddings, bounding_box, probability) VALUES (?, ?, ?, ?, ?);";
+
+    if (sqlite3_prepare_v2(db_, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        std::cerr << "[-] SQLite Error: Failed to prepare statement: " << sqlite3_errmsg(db_) << std::endl;
+        return false;
+    }
+
+    // Bind id
+    sqlite3_bind_text(stmt, 1, record.id.c_str(), -1, SQLITE_STATIC);
+    // Bind path
+    sqlite3_bind_text(stmt, 2, record.image_path.c_str(), -1, SQLITE_STATIC);
+
+    // Bind embeddings as BLOB (raw float array)
+    if (record.embeddings.empty())
+    {
+        sqlite3_bind_null(stmt, 3);
+    }
+    else
+    {
+        sqlite3_bind_blob(stmt, 3, record.embeddings.data(),
+                          static_cast<int>(record.embeddings.size() * sizeof(float)),
+                          SQLITE_STATIC);
+    }
+
+    // Bind bounding_box
+    if (record.bounding_box.empty())
+    {
+        sqlite3_bind_null(stmt, 4);
+    }
+    else
+    {
+        sqlite3_bind_text(stmt, 4, record.bounding_box.c_str(), -1, SQLITE_STATIC);
+    }
+
+    // Bind probability
+    sqlite3_bind_double(stmt, 5, record.probability);
+
+    // Execute
+    if (sqlite3_step(stmt) != SQLITE_DONE)
+    {
+        std::cerr << "[-] SQLite Error: Failed to insert data: " << sqlite3_errmsg(db_) << std::endl;
+        sqlite3_finalize(stmt);
+        return false;
+    }
+
+    sqlite3_finalize(stmt);
+    return true;
+}

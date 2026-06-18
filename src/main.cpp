@@ -8,6 +8,9 @@
 #include "retinaface.h"
 #include "ml_fallback.h"
 #include "yoloface.h"
+#include "arcface.h"
+#include "facenet.h"
+#include "face_preprocess.h"
 
 namespace fs = std::filesystem;
 
@@ -23,37 +26,83 @@ std::string generateID()
     return res;
 }
 
+// Helper: crop a face from an image with padding for context
+cv::Mat cropFaceWithPadding(const cv::Mat &image, const cv::Rect &box, float padRatio = 0.1f)
+{
+    int padW = static_cast<int>(box.width * padRatio);
+    int padH = static_cast<int>(box.height * padRatio);
+
+    int x1 = std::max(0, box.x - padW);
+    int y1 = std::max(0, box.y - padH);
+    int x2 = std::min(image.cols, box.x + box.width + padW);
+    int y2 = std::min(image.rows, box.y + box.height + padH);
+
+    return image(cv::Rect(x1, y1, x2 - x1, y2 - y1)).clone();
+}
+
+// Holds detection results from Phase 2 so we don't re-run RetinaFace
+struct DetectionResult
+{
+    std::string imagePath;
+    std::string filename;
+    FaceObject face;
+    bool detected;
+};
+
 int main()
 {
-    std::string dbPath = "retina_faces.db";
-    if (fs::exists(dbPath))
-        fs::remove(dbPath);
-        
-    std::string yoloDbPath = "yolo_faces.db";
-    if (fs::exists(yoloDbPath))
-        fs::remove(yoloDbPath);
+    std::string retinaDbPath = "retina_faces.db";
+    if (fs::exists(retinaDbPath))
+        fs::remove(retinaDbPath);
+
+    std::string arcfaceDbPath = "arcface_faces.db";
+    if (fs::exists(arcfaceDbPath))
+        fs::remove(arcfaceDbPath);
+
+    std::string facenetDbPath = "facenet_faces.db";
+    if (fs::exists(facenetDbPath))
+        fs::remove(facenetDbPath);
 
     std::cout << "========================================\n";
     std::cout << "[+] INITIALIZING PIPELINE (AI VISION ONLY)\n";
     std::cout << "========================================\n";
 
-    Database db(dbPath);
-    if (!db.open())
+    // --- Open all databases ---
+    Database retinaDb(retinaDbPath);
+    if (!retinaDb.open())
         return 1;
-    db.createTable();
-    
-    Database yoloDb(yoloDbPath);
-    if (!yoloDb.open())
+    retinaDb.createTable();
+
+    Database arcfaceDb(arcfaceDbPath);
+    if (!arcfaceDb.open())
         return 1;
-    yoloDb.createTable();
+    arcfaceDb.createTable();
+
+    Database facenetDb(facenetDbPath);
+    if (!facenetDb.open())
+        return 1;
+    facenetDb.createTable();
 
     std::string imagesFolder = "images";
-    int mlFixed = 0, jfifConverted = 0, facesFound = 0, dbInserted = 0;
-    int yoloFacesFound = 0, yoloDbInserted = 0;
+    int mlFixed = 0, jfifConverted = 0;
+    int facesFound = 0, retinaDbInserted = 0;
+    int arcfaceEmbedded = 0, arcfaceDbInserted = 0;
+    int facenetEmbedded = 0, facenetDbInserted = 0;
 
-    // Load RetinaFace ONCE for both orientation and detection
+    // --- Load all models ---
     RetinaFace faceDetector("models/retinaface.onnx");
-    YoloFace yoloDetector("models/yolov8n-face.onnx");
+    ArcFace arcfaceModel("models/arcface.onnx");
+    FaceNet facenetModel("models/facenet.onnx");
+
+    // YoloFace is kept but NOT used in this pipeline
+    // YoloFace yoloDetector("models/yolov8n-face.onnx");
+
+    // Preprocessing config (tuneable)
+    PreprocessConfig ppConfig;
+    ppConfig.claheClipLimit = 2.0;
+    ppConfig.gamma = 1.2;
+    ppConfig.denoiseH = 6.0f;
+    ppConfig.blurThreshold = 50.0;
 
     // ========================================================================
     // PHASE 1: AI VISION ORIENTATION LOCK
@@ -113,9 +162,12 @@ int main()
 
     // ========================================================================
     // PHASE 2: THE DETECTION LOCK
-    // Every image on disk is now oriented. Run RetinaFace to get the bounding box.
+    // Every image on disk is now oriented. Run RetinaFace to get bounding boxes.
+    // Store detection results for use by embedding phases.
     // ========================================================================
     std::cout << "\n[+] PHASE 2: RetinaFace Detection Sweeping...\n";
+
+    std::vector<DetectionResult> detections;
 
     for (const auto &entry : fs::directory_iterator(imagesFolder))
     {
@@ -133,38 +185,176 @@ int main()
         if (img.empty())
             continue;
 
-        FaceObject detectedFace;
+        DetectionResult det;
+        det.imagePath = imagePath;
+        det.filename = entry.path().filename().string();
+        det.detected = false;
+
         std::string bboxString = "NULL";
         double faceProbability = 0.0;
 
-        if (faceDetector.detect(img, detectedFace))
+        if (faceDetector.detect(img, det.face))
         {
-            bboxString = "[" + std::to_string(detectedFace.box.x) + ", " + std::to_string(detectedFace.box.y) + ", " +
-                         std::to_string(detectedFace.box.width) + ", " + std::to_string(detectedFace.box.height) + "]";
-            faceProbability = detectedFace.confidence;
+            det.detected = true;
+            bboxString = "[" + std::to_string(det.face.box.x) + ", " + std::to_string(det.face.box.y) + ", " +
+                         std::to_string(det.face.box.width) + ", " + std::to_string(det.face.box.height) + "]";
+            faceProbability = det.face.confidence;
             facesFound++;
-            std::cout << "    [DETECTED] " << entry.path().filename() << " | Conf: " << faceProbability << "\n";
+            std::cout << "    [DETECTED] " << det.filename << " | Conf: " << faceProbability << "\n";
         }
         else
         {
-            std::cout << "    [MISSED]   " << entry.path().filename() << " | No face found.\n";
+            std::cout << "    [MISSED]   " << det.filename << " | No face found.\n";
         }
 
-        // DB INSERT
+        // DB INSERT (RetinaFace detection DB — no embeddings)
         ImageRecord record;
         record.id = generateID();
         record.image_path = imagePath;
         record.bounding_box = bboxString;
         record.probability = faceProbability;
-        if (db.insertImage(record))
-            dbInserted++;
+        if (retinaDb.insertImage(record))
+            retinaDbInserted++;
+
+        detections.push_back(det);
     }
 
     // ========================================================================
-    // PHASE 3: THE YOLO DETECTION LOCK
-    // Now run YOLO face detector on all oriented images.
+    // PHASE 3: ARCFACE EMBEDDING
+    // For each detected face, crop it, preprocess, and extract ArcFace embedding.
+    // Results stored in arcface_faces.db with full record.
     // ========================================================================
-    std::cout << "\n[+] PHASE 3: YOLO Face Detection Sweeping...\n";
+    std::cout << "\n[+] PHASE 3: ArcFace Embedding Extraction...\n";
+
+    for (const auto &det : detections)
+    {
+        if (!det.detected)
+        {
+            std::cout << "    [SKIP]     " << det.filename << " | No detection to embed.\n";
+            continue;
+        }
+
+        // Confidence threshold gate — skip unreliable detections
+        if (det.face.confidence < 0.6f)
+        {
+            std::cout << "    [SKIP]     " << det.filename << " | Confidence too low (" << det.face.confidence << " < 0.6).\n";
+            continue;
+        }
+
+        cv::Mat img = cv::imread(det.imagePath, cv::IMREAD_COLOR);
+        if (img.empty())
+            continue;
+
+        // Crop the face with 10% padding for context
+        cv::Mat faceCrop = cropFaceWithPadding(img, det.face.box, 0.1f);
+        if (faceCrop.empty())
+            continue;
+
+        // Apply full preprocessing pipeline
+        std::cout << "    [PREPROC]  " << det.filename << " | CLAHE+Gamma+Denoise...\n";
+        cv::Mat preprocessed = preprocessFace(faceCrop, ppConfig);
+
+        // Extract ArcFace embedding
+        std::vector<float> embedding;
+        if (arcfaceModel.getEmbedding(preprocessed, embedding))
+        {
+            arcfaceEmbedded++;
+            std::cout << "    [ARCFACE]  " << det.filename << " | " << embedding.size() << "-D embedding extracted.\n";
+
+            // Build the full database record
+            ImageRecord record;
+            record.id = generateID();
+            record.image_path = det.imagePath;
+            record.bounding_box = "[" + std::to_string(det.face.box.x) + ", " + std::to_string(det.face.box.y) + ", " +
+                                  std::to_string(det.face.box.width) + ", " + std::to_string(det.face.box.height) + "]";
+            record.probability = det.face.confidence;
+            record.embeddings = embedding;
+
+            if (arcfaceDb.insertImageWithEmbedding(record))
+                arcfaceDbInserted++;
+        }
+        else
+        {
+            std::cout << "    [FAIL]     " << det.filename << " | ArcFace embedding failed.\n";
+        }
+    }
+
+    // ========================================================================
+    // PHASE 4: FACENET EMBEDDING
+    // Same flow as Phase 3 but with FaceNet model.
+    // Results stored in facenet_faces.db with full record.
+    // ========================================================================
+    std::cout << "\n[+] PHASE 4: FaceNet Embedding Extraction...\n";
+
+    for (const auto &det : detections)
+    {
+        if (!det.detected)
+        {
+            std::cout << "    [SKIP]     " << det.filename << " | No detection to embed.\n";
+            continue;
+        }
+
+        // Confidence threshold gate
+        if (det.face.confidence < 0.6f)
+        {
+            std::cout << "    [SKIP]     " << det.filename << " | Confidence too low (" << det.face.confidence << " < 0.6).\n";
+            continue;
+        }
+
+        cv::Mat img = cv::imread(det.imagePath, cv::IMREAD_COLOR);
+        if (img.empty())
+            continue;
+
+        // Crop the face with 10% padding for context
+        cv::Mat faceCrop = cropFaceWithPadding(img, det.face.box, 0.1f);
+        if (faceCrop.empty())
+            continue;
+
+        // Apply full preprocessing pipeline
+        std::cout << "    [PREPROC]  " << det.filename << " | CLAHE+Gamma+Denoise...\n";
+        cv::Mat preprocessed = preprocessFace(faceCrop, ppConfig);
+
+        // Extract FaceNet embedding
+        std::vector<float> embedding;
+        if (facenetModel.getEmbedding(preprocessed, embedding))
+        {
+            facenetEmbedded++;
+            std::cout << "    [FACENET]  " << det.filename << " | " << embedding.size() << "-D embedding extracted.\n";
+
+            // Build the full database record
+            ImageRecord record;
+            record.id = generateID();
+            record.image_path = det.imagePath;
+            record.bounding_box = "[" + std::to_string(det.face.box.x) + ", " + std::to_string(det.face.box.y) + ", " +
+                                  std::to_string(det.face.box.width) + ", " + std::to_string(det.face.box.height) + "]";
+            record.probability = det.face.confidence;
+            record.embeddings = embedding;
+
+            if (facenetDb.insertImageWithEmbedding(record))
+                facenetDbInserted++;
+        }
+        else
+        {
+            std::cout << "    [FAIL]     " << det.filename << " | FaceNet embedding failed.\n";
+        }
+    }
+
+    // ========================================================================
+    // PHASE 3 (DISABLED): YOLO FACE DETECTION
+    // YOLOFace is kept in the codebase but not executed in this pipeline.
+    // To re-enable, uncomment the block below and the yoloDetector above.
+    // ========================================================================
+    /*
+    std::cout << "\n[+] PHASE (DISABLED): YOLO Face Detection Sweeping...\n";
+    std::string yoloDbPath = "yolo_faces.db";
+    if (fs::exists(yoloDbPath))
+        fs::remove(yoloDbPath);
+    Database yoloDb(yoloDbPath);
+    if (!yoloDb.open())
+        return 1;
+    yoloDb.createTable();
+    int yoloFacesFound = 0, yoloDbInserted = 0;
+    YoloFace yoloDetector("models/yolov8n-face.onnx");
 
     for (const auto &entry : fs::directory_iterator(imagesFolder))
     {
@@ -175,7 +365,7 @@ int main()
         for (auto &c : ext)
             c = tolower(c);
         if (ext != ".jpg" && ext != ".jpeg" && ext != ".png")
-            continue; 
+            continue;
 
         std::string imagePath = entry.path().string();
         cv::Mat img = cv::imread(imagePath, cv::IMREAD_COLOR);
@@ -199,7 +389,6 @@ int main()
             std::cout << "    [YOLO MISSED]   " << entry.path().filename() << " | No face found.\n";
         }
 
-        // DB INSERT
         ImageRecord record;
         record.id = generateID();
         record.image_path = imagePath;
@@ -208,13 +397,15 @@ int main()
         if (yoloDb.insertImage(record))
             yoloDbInserted++;
     }
+    */
 
     std::cout << "\n========================================\n"
               << "[+] PIPELINE COMPLETE!\n"
-              << "[+] AI Fixed    : " << mlFixed << "\n"
-              << "[+] JFIF -> JPG : " << jfifConverted << "\n"
-              << "[+] Retina Faces Found : " << facesFound << " / " << dbInserted << "\n"
-              << "[+] YOLO Faces Found   : " << yoloFacesFound << " / " << yoloDbInserted << "\n"
+              << "[+] AI Fixed           : " << mlFixed << "\n"
+              << "[+] JFIF -> JPG        : " << jfifConverted << "\n"
+              << "[+] Retina Faces Found : " << facesFound << " / " << retinaDbInserted << " DB records\n"
+              << "[+] ArcFace Embedded   : " << arcfaceEmbedded << " / " << arcfaceDbInserted << " DB records\n"
+              << "[+] FaceNet Embedded   : " << facenetEmbedded << " / " << facenetDbInserted << " DB records\n"
               << "========================================\n";
     return 0;
 }

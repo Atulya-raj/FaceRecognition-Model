@@ -17,3 +17,15 @@ Thumbs.db
 .vs/
 *.user
 *.suo
+
+# Private images
+/images/
+
+# Large model files
+*.onnx
+*.onnx.data
+*.caffemodel
+*.prototxt
+
+# Embeddings database binary caches
+*.bin
