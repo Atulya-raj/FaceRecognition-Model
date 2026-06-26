@@ -2,7 +2,9 @@
 #include <iostream>
 #include <cmath>
 
-FaceNet::FaceNet(const std::string &modelPath)
+using namespace std;
+
+FaceNet::FaceNet(const string &modelPath)
     : inputWidth(160), inputHeight(160), embeddingDim(512)
 {
     try
@@ -10,23 +12,19 @@ FaceNet::FaceNet(const std::string &modelPath)
         net = cv::dnn::readNetFromONNX(modelPath);
         net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
         net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
-        std::cout << "[+] FaceNet model loaded successfully.\n";
+        cout << "[+] FaceNet model loaded successfully.\n";
     }
     catch (const cv::Exception &e)
     {
-        std::cerr << "[-] Failed to load FaceNet ONNX: " << e.what() << std::endl;
+        cerr << "[-] Failed to load FaceNet ONNX: " << e.what() << endl;
     }
 }
 
-bool FaceNet::getEmbedding(const cv::Mat &faceCrop, std::vector<float> &embedding)
+bool FaceNet::getEmbedding(const cv::Mat &faceCrop, vector<float> &embedding)
 {
     if (net.empty() || faceCrop.empty())
         return false;
 
-    // FaceNet preprocessing:
-    //   Resize to 160x160
-    //   Normalize: pixel / 255.0  →  range [0, 1]
-    //   Channel swap BGR→RGB (swapRB = true)
     cv::Mat blob = cv::dnn::blobFromImage(
         faceCrop,
         1.0 / 128.0,                        // scale factor
@@ -37,20 +35,18 @@ bool FaceNet::getEmbedding(const cv::Mat &faceCrop, std::vector<float> &embeddin
     );
 
     net.setInput(blob);
-    cv::Mat output = net.forward();
+    cv::Mat output = net.forward(); //
 
-    // Auto-detect embedding dimension from model output
-    // FaceNet output shape: [1, 512] or [1, 128]
     embeddingDim = output.cols;
     embedding.resize(embeddingDim);
 
     const float *data = output.ptr<float>(0);
 
-    // L2 normalization
+    // L2 normalize
     float norm = 0.0f;
     for (int i = 0; i < embeddingDim; ++i)
         norm += data[i] * data[i];
-    norm = std::sqrt(norm);
+    norm = sqrt(norm);
 
     if (norm < 1e-10f)
         norm = 1e-10f; // avoid division by zero

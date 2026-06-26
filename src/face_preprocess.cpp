@@ -2,6 +2,8 @@
 #include <iostream>
 #include <cmath>
 
+using namespace std;
+
 bool isBlurry(const cv::Mat &image, double threshold)
 {
     if (image.empty())
@@ -30,15 +32,12 @@ cv::Mat preprocessFace(const cv::Mat &faceCrop, const PreprocessConfig &config)
 
     cv::Mat result = faceCrop.clone();
 
-    // ====================================================================
-    // STEP 1: CLAHE on L-channel of LAB color space
-    // Enhances local contrast without over-amplifying noise.
-    // ====================================================================
+    // CLAHE on L-channel for contrast
     {
         cv::Mat lab;
         cv::cvtColor(result, lab, cv::COLOR_BGR2Lab);
 
-        std::vector<cv::Mat> labChannels;
+        vector<cv::Mat> labChannels;
         cv::split(lab, labChannels);
 
         cv::Ptr<cv::CLAHE> clahe = cv::createCLAHE(
@@ -50,44 +49,11 @@ cv::Mat preprocessFace(const cv::Mat &faceCrop, const PreprocessConfig &config)
         cv::cvtColor(lab, result, cv::COLOR_Lab2BGR);
     }
 
-    // ====================================================================
-    // STEP 2: Gamma correction via LUT
-    // Brightens underexposed faces (gamma > 1 brightens, < 1 darkens).
-    // ====================================================================
-    {
-        double invGamma = 1.0 / config.gamma;
-        cv::Mat lookUpTable(1, 256, CV_8U);
-        uchar *p = lookUpTable.ptr();
-        for (int i = 0; i < 256; ++i)
-        {
-            p[i] = cv::saturate_cast<uchar>(std::pow(i / 255.0, invGamma) * 255.0);
-        }
-        cv::LUT(result, lookUpTable, result);
-    }
-
-    // ====================================================================
-    // STEP 3: Denoising via fastNlMeansDenoisingColored
-    // Removes sensor noise while preserving edges.
-    // ====================================================================
-    {
-        cv::Mat denoised;
-        cv::fastNlMeansDenoisingColored(
-            result, denoised,
-            config.denoiseH,
-            config.denoiseHColor,
-            config.denoiseTemplateWindow,
-            config.denoiseSearchWindow);
-        result = denoised;
-    }
-
-    // ====================================================================
-    // STEP 4: Blur quality check (advisory — does NOT discard the face)
-    // Logs a warning if the face crop is too blurry for reliable embeddings.
-    // ====================================================================
+    // Blur check
     {
         if (isBlurry(result, config.blurThreshold))
         {
-            std::cout << "        [WARN] Face crop is blurry (Laplacian var < "
+            cout << "        [WARN] Face crop is blurry (Laplacian var < "
                       << config.blurThreshold << "). Embedding may be less reliable.\n";
         }
     }

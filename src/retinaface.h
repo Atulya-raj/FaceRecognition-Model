@@ -6,7 +6,6 @@
 #include <string>
 #include <vector>
 
-// Structure to hold our final detected face
 struct FaceObject
 {
     cv::Rect box;
@@ -23,10 +22,11 @@ private:
     int inputHeight;
 
 public:
-    RetinaFace(const std::string &modelPath, float confThresh = 0.5f, float nmsThresh = 0.4f);
+    RetinaFace(const std::string &modelPath, float confThresh = 0.7f, float nmsThresh = 0.4f);
 
-    // Returns the best face found in the image
     bool detect(const cv::Mat &image, FaceObject &bestFace);
+
+    bool detectAll(const cv::Mat &image, std::vector<FaceObject> &faces);
 };
 
 #endif

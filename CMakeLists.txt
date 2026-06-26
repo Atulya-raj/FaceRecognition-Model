@@ -19,10 +19,9 @@ add_executable(face_pipeline
     src/database.cpp
     src/retinaface.cpp
     src/ml_fallback.cpp
-    src/yoloface.cpp
-    src/arcface.cpp
     src/facenet.cpp
     src/face_preprocess.cpp
+    src/clustering.cpp
 )
 
 # Include directories

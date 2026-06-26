@@ -20,6 +20,9 @@ Thumbs.db
 
 # Private images
 /images/
+/faces/
+/orientedimages/
+/Clusters/
 
 # Large model files
 *.onnx
